@@ -975,6 +975,11 @@
   color: var(--color-text-muted);
 }
 
+.map-area-dropdown .map-estado-dropdown-menu {
+  max-height: min(360px, 55vh);
+  overflow-y: auto;
+}
+
 .map-sanitario-analysis-dot {
   display: inline-flex;
   align-items: center;

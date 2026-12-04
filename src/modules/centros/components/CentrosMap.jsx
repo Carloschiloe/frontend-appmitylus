@@ -59,22 +59,6 @@ const SATELLITE_LAYER = 'https://server.arcgisonline.com/ArcGIS/rest/services/Wo
 // proveedor pago nuevo.
 const REFERENCE_LAYER = 'https://server.arcgisonline.com/ArcGIS/rest/services/Reference/World_Boundaries_and_Places/MapServer/tile/{z}/{y}/{x}';
 
-const ALLOWED_SPECIES_KEYS = [
-  'mitilido',
-  'mitilidos',
-  'mitílido',
-  'chorito',
-  'mejillon',
-  'mejillón',
-  'molusco',
-  'alga',
-  'huiro',
-  'pelillo',
-  'luga',
-];
-
-const EXCLUDED_SPECIES_KEYS = ['salmon', 'salmón', 'salmonido', 'salmónido', 'trucha'];
-
 const LABEL_CONFIG = {
   alta: { label: 'Alta', showZoom: 10, providerZoom: 13 },
   media: { label: 'Media', showZoom: 12, providerZoom: 14 },
@@ -100,22 +84,34 @@ function InvalidateSize({ trigger }) {
   return null;
 }
 
-function getCentroText(centro) {
-  return [
-    centro.grupoEspecie,
-    ...(Array.isArray(centro.especies) ? centro.especies : []),
-  ].filter(Boolean).join(' ').toLowerCase();
-}
-
-function isAllowedConcession(centro) {
-  const text = getCentroText(centro);
-  if (!text) return true;
-  if (EXCLUDED_SPECIES_KEYS.some((key) => text.includes(key))) return false;
-  return ALLOWED_SPECIES_KEYS.some((key) => text.includes(key));
-}
-
 function normalizeText(value) {
   return String(value || '').trim().toLowerCase();
+}
+
+function normalizeAreaText(value) {
+  return normalizeText(value).normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+}
+
+function getCentroAreas(centro) {
+  return [...new Set([
+    ...(Array.isArray(centro?.areaPSMBs) ? centro.areaPSMBs : []),
+    centro?.areaPSMB,
+    ...(Array.isArray(centro?.sanitario?.areas) ? centro.sanitario.areas.map((area) => area.areaPSMB) : []),
+  ].map((area) => String(area || '').trim()).filter(Boolean))];
+}
+
+function getCentroLatestAnalyses(centro) {
+  const areaSummaries = Array.isArray(centro?.sanitario?.areas) ? centro.sanitario.areas : [];
+  const summaries = areaSummaries.length
+    ? areaSummaries.map((area) => area.ultimoMuestreo).filter(Boolean)
+    : [centro?.sanitario?.ultimoMuestreo].filter(Boolean);
+  return [...new Set(summaries.flatMap((summary) => summary.analisis || []).filter(Boolean))];
+}
+
+function normalizeCentroCoords(coords) {
+  return (Array.isArray(coords) ? coords : [])
+    .map((point) => ({ lat: Number(point?.lat), lng: Number(point?.lng) }))
+    .filter((point) => Number.isFinite(point.lat) && Number.isFinite(point.lng));
 }
 
 function formatSanitarioDate(value) {
@@ -288,6 +284,50 @@ const CentroPolygon = memo(function CentroPolygon({
   );
 });
 
+const CentroPoint = memo(function CentroPoint({
+  centro,
+  color,
+  isHarvestActive,
+  isFocused,
+  isMeasuring,
+  onSelect,
+  onMeasurePoint,
+}) {
+  return (
+    <CircleMarker
+      center={[centro.centerLat, centro.centerLng]}
+      radius={isFocused ? 8 : 5}
+      pathOptions={{
+        color: isFocused ? '#38bdf8' : color,
+        fillColor: isFocused ? '#38bdf8' : color,
+        fillOpacity: isFocused ? 0.9 : (isHarvestActive ? 0.8 : 0.65),
+        weight: isFocused ? 3 : 2,
+      }}
+      eventHandlers={{
+        click: (event) => {
+          if (isMeasuring) {
+            if (event.originalEvent) {
+              event.originalEvent._stopped = true;
+              event.originalEvent.stopPropagation?.();
+            }
+            onMeasurePoint({ lat: event.latlng.lat, lng: event.latlng.lng });
+            return;
+          }
+          onSelect(centro);
+        },
+      }}
+    >
+      <Tooltip sticky className="map-tooltip-hover">
+        <div className="tooltip-inner">
+          <div className="tooltip-code">{centro.code}</div>
+          <div className="tooltip-provider">{centro.proveedor}</div>
+          {centro.areaPSMB && <div className="tooltip-estado">{centro.areaPSMB}</div>}
+        </div>
+      </Tooltip>
+    </CircleMarker>
+  );
+});
+
 export default function CentrosMap() {
   const selectedTenantDb = localStorage.getItem('selected_tenant_db') || '';
   const navigate = useNavigate();
@@ -297,9 +337,12 @@ export default function CentrosMap() {
   const [concessionFilter, setConcessionFilter] = useState('all');
   const [estadoFilter, setEstadoFilter] = useState('all');
   const [estadoDropdownOpen, setEstadoDropdownOpen] = useState(false);
+  const [areaFilter, setAreaFilter] = useState('all');
+  const [areaDropdownOpen, setAreaDropdownOpen] = useState(false);
   const [sanitarioFilter, setSanitarioFilter] = useState('all');
   const [sanitarioDropdownOpen, setSanitarioDropdownOpen] = useState(false);
   const estadoDropdownRef = useRef(null);
+  const areaDropdownRef = useRef(null);
   const sanitarioDropdownRef = useRef(null);
   useEffect(() => {
     const handleClickOutside = (e) => {
@@ -310,6 +353,15 @@ export default function CentrosMap() {
     if (estadoDropdownOpen) document.addEventListener('mousedown', handleClickOutside);
     return () => document.removeEventListener('mousedown', handleClickOutside);
   }, [estadoDropdownOpen]);
+  useEffect(() => {
+    const handleClickOutside = (e) => {
+      if (areaDropdownRef.current && !areaDropdownRef.current.contains(e.target)) {
+        setAreaDropdownOpen(false);
+      }
+    };
+    if (areaDropdownOpen) document.addEventListener('mousedown', handleClickOutside);
+    return () => document.removeEventListener('mousedown', handleClickOutside);
+  }, [areaDropdownOpen]);
   useEffect(() => {
     const handleClickOutside = (e) => {
       if (sanitarioDropdownRef.current && !sanitarioDropdownRef.current.contains(e.target)) {
@@ -409,7 +461,7 @@ export default function CentrosMap() {
 
   const allowedCentros = useMemo(() => {
     return data.map((centro) => {
-      const coords = Array.isArray(centro.coords) ? centro.coords : [];
+      const coords = normalizeCentroCoords(centro.coords);
       const latSum = coords.reduce((sum, point) => sum + Number(point.lat || 0), 0);
       const lngSum = coords.reduce((sum, point) => sum + Number(point.lng || 0), 0);
       return {
@@ -422,8 +474,7 @@ export default function CentrosMap() {
         proveedorNorm: normalizeText(centro.proveedor),
       };
     }).filter((centro) => {
-      const hasCoords = Array.isArray(centro.coords) && centro.coords.length >= 3;
-      return hasCoords && isAllowedConcession(centro);
+      return centro.coords.length > 0;
     });
   }, [data]);
 
@@ -443,15 +494,19 @@ export default function CentrosMap() {
     const query = deferredSearchTerm.trim().toLowerCase();
     if (query.length < 2) return [];
     return allowedCentros.filter((centro) =>
-      centro.code?.toLowerCase().includes(query) ||
-      centro.proveedor?.toLowerCase().includes(query)
+      [
+        centro.code,
+        centro.proveedor,
+        centro.codigoArea,
+        ...getCentroAreas(centro),
+      ].filter(Boolean).join(' ').toLowerCase().includes(query)
     );
   }, [allowedCentros, deferredSearchTerm]);
 
   const searchSuggestions = useMemo(() => searchMatches.slice(0, 10), [searchMatches]);
 
   const handleSelectSuggestion = useCallback((centro) => {
-    setSearchTerm(centro.code || centro.proveedor || '');
+    setSearchTerm(centro.code || centro.proveedor || centro.areaPSMB || '');
     setFocusedCentroCode(normalizeText(centro.code));
     setSelectedCentro(null);
     setSearchDropdownDismissed(true);
@@ -520,13 +575,31 @@ export default function CentrosMap() {
   const sanitarioCounts = useMemo(() => {
     const counts = { VAM: 0, VDM: 0, VPM: 0 };
     for (const centro of allowedCentros) {
-      const analisis = centro.sanitario?.ultimoMuestreo?.analisis || [];
+      const analisis = getCentroLatestAnalyses(centro);
       const analisisNorm = new Set(analisis.map(normalizeText));
       Object.keys(counts).forEach((key) => {
         if (analisisNorm.has(normalizeText(key))) counts[key] += 1;
       });
     }
     return counts;
+  }, [allowedCentros]);
+
+  const areaOptions = useMemo(() => {
+    const counts = new Map();
+    for (const centro of allowedCentros) {
+      for (const area of getCentroAreas(centro)) {
+        const key = normalizeAreaText(area);
+        if (!key) continue;
+        const current = counts.get(key) || { key, label: area, count: 0 };
+        current.count += 1;
+        if (String(area).length < String(current.label).length) current.label = area;
+        counts.set(key, current);
+      }
+    }
+    return [
+      { key: 'all', label: 'Todas', count: allowedCentros.length },
+      ...[...counts.values()].sort((a, b) => a.label.localeCompare(b.label, 'es')),
+    ];
   }, [allowedCentros]);
 
   const mapCentros = useMemo(() => {
@@ -545,7 +618,10 @@ export default function CentrosMap() {
       const matchesEstado = estadoFilter === 'all' ||
         (estadoFilter === 'abierta' ? (!estadoVal || estadoVal === 'abierta') : estadoVal === estadoFilter);
 
-      const ultimoAnalisis = centro.sanitario?.ultimoMuestreo?.analisis || [];
+      const matchesArea = areaFilter === 'all'
+        || getCentroAreas(centro).some((area) => normalizeAreaText(area) === areaFilter);
+
+      const ultimoAnalisis = getCentroLatestAnalyses(centro);
       const matchesSanitario = sanitarioFilter === 'all'
         || ultimoAnalisis.some((tipo) => normalizeText(tipo) === normalizeText(sanitarioFilter));
 
@@ -556,9 +632,9 @@ export default function CentrosMap() {
         centro.centerLng <= viewportBounds.east
       );
 
-      return matchesSearch && matchesHarvest && matchesEstado && matchesSanitario && inViewport;
+      return matchesSearch && matchesHarvest && matchesEstado && matchesArea && matchesSanitario && inViewport;
     });
-  }, [allowedCentros, deferredSearchTerm, concessionFilter, estadoFilter, sanitarioFilter, harvestKeys, viewportBounds]);
+  }, [allowedCentros, deferredSearchTerm, concessionFilter, estadoFilter, areaFilter, sanitarioFilter, harvestKeys, viewportBounds]);
 
   const centerPosition = [-42.5, -73.5];
 
@@ -575,7 +651,7 @@ export default function CentrosMap() {
             <Search size={16} />
             <input
               type="text"
-              placeholder="Buscar código o proveedor..."
+              placeholder="Buscar código, proveedor o área..."
               className="centros-search"
               value={searchTerm}
               onChange={(event) => {
@@ -616,7 +692,7 @@ export default function CentrosMap() {
                     onClick={() => handleSelectSuggestion(centro)}
                   >
                     <div className="search-item-main">{centro.code}</div>
-                    <div className="search-item-sub">{centro.proveedor}</div>
+                    <div className="search-item-sub">{[centro.proveedor, centro.areaPSMB].filter(Boolean).join(' · ')}</div>
                   </div>
                 ))}
               </div>
@@ -624,8 +700,49 @@ export default function CentrosMap() {
           </div>
 
           {!loading && selectedTenantDb && (
+            <div className="map-estado-dropdown map-area-dropdown" ref={areaDropdownRef}>
+              <button
+                type="button"
+                className="map-estado-dropdown-btn"
+                onClick={() => {
+                  setAreaDropdownOpen((open) => !open);
+                  setEstadoDropdownOpen(false);
+                  setSanitarioDropdownOpen(false);
+                }}
+                title="Filtra los centros por área sanitaria"
+              >
+                <span>Área sanitaria: <strong>{areaOptions.find((o) => o.key === areaFilter)?.label || 'Todas'}</strong></span>
+                <ChevronDown size={13} className={areaDropdownOpen ? 'rotated' : ''} />
+              </button>
+              {areaDropdownOpen && (
+                <div className="map-estado-dropdown-menu">
+                  {areaOptions.map((option) => (
+                    <button
+                      key={option.key}
+                      type="button"
+                      className={`map-estado-dropdown-option${areaFilter === option.key ? ' active' : ''}`}
+                      onClick={() => { setAreaFilter(option.key); setAreaDropdownOpen(false); }}
+                    >
+                      {option.label}
+                      <span className="map-estado-dropdown-count">{option.count.toLocaleString('es-CL')}</span>
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+
+          {!loading && selectedTenantDb && (
             <div className="map-estado-dropdown" ref={estadoDropdownRef}>
-              <button type="button" className="map-estado-dropdown-btn" onClick={() => setEstadoDropdownOpen((o) => !o)}>
+              <button
+                type="button"
+                className="map-estado-dropdown-btn"
+                onClick={() => {
+                  setEstadoDropdownOpen((o) => !o);
+                  setAreaDropdownOpen(false);
+                  setSanitarioDropdownOpen(false);
+                }}
+              >
                 <span>Estado concesión: <strong>{ESTADO_CONCESION_OPTIONS.find((o) => o.key === estadoFilter)?.label || 'Todas'}</strong></span>
                 <ChevronDown size={13} className={estadoDropdownOpen ? 'rotated' : ''} />
               </button>
@@ -658,6 +775,7 @@ export default function CentrosMap() {
                 onClick={() => {
                   setSanitarioDropdownOpen((open) => !open);
                   setEstadoDropdownOpen(false);
+                  setAreaDropdownOpen(false);
                 }}
                 title="Filtra por análisis presentes en el último muestreo de cada área"
               >
@@ -798,19 +916,25 @@ export default function CentrosMap() {
                 || harvestKeys.providers.has(centro.proveedorNorm);
               const color = getPolygonColor(centro, isHarvestActive);
 
-              return (
+              const sharedProps = {
+                key: centro._id,
+                centro,
+                color,
+                isHarvestActive,
+                isFocused: focusedCentroCode === centro.codeNorm,
+                isMeasuring,
+                onSelect: handleSelectCentro,
+                onMeasurePoint: handleAddMeasurePoint,
+              };
+
+              return centro.coordsPositions.length >= 3 ? (
                 <CentroPolygon
-                  key={centro._id}
-                  centro={centro}
-                  color={color}
+                  {...sharedProps}
                   labelLevel={labelLevel}
                   zoom={zoom}
-                  isHarvestActive={isHarvestActive}
-                  isFocused={focusedCentroCode === centro.codeNorm}
-                  isMeasuring={isMeasuring}
-                  onSelect={handleSelectCentro}
-                  onMeasurePoint={handleAddMeasurePoint}
                 />
+              ) : (
+                <CentroPoint {...sharedProps} />
               );
             })}
           </MapContainer>
