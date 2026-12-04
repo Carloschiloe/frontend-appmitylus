@@ -92,6 +92,17 @@ function normalizeAreaText(value) {
   return normalizeText(value).normalize('NFD').replace(/[\u0300-\u036f]/g, '');
 }
 
+function matchesAreaFilter(area, selectedArea) {
+  const candidate = normalizeAreaText(area);
+  const selected = normalizeAreaText(selectedArea);
+  if (!candidate || !selected) return false;
+  if (candidate === selected) return true;
+  // SERNAPESCA puede entregar el mismo nombre con fecha y metadatos
+  // agregados (ej. "Punta Terao / 12.11.2026 Área Estado área").
+  if (selected.length < 4) return false;
+  return candidate.includes(selected) || selected.includes(candidate);
+}
+
 function getCentroAreas(centro) {
   return [...new Set([
     ...(Array.isArray(centro?.areaPSMBs) ? centro.areaPSMBs : []),
@@ -621,7 +632,7 @@ export default function CentrosMap() {
         (estadoFilter === 'abierta' ? (!estadoVal || estadoVal === 'abierta') : estadoVal === estadoFilter);
 
       const matchesArea = areaFilter === 'all'
-        || getCentroAreas(centro).some((area) => normalizeAreaText(area) === areaFilter);
+        || getCentroAreas(centro).some((area) => matchesAreaFilter(area, areaFilter));
 
       const ultimoAnalisis = getCentroLatestAnalyses(centro);
       const matchesSanitario = sanitarioFilter === 'all'
