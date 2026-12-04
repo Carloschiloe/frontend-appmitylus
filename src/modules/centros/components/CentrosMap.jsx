@@ -1,4 +1,4 @@
-import React, { memo, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
+import React, { Fragment, memo, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { ChevronDown, Layers, Maximize, Minimize, Ruler, Search, Trash2, X } from 'lucide-react';
 import 'leaflet/dist/leaflet.css';
@@ -34,7 +34,22 @@ const SANITARIO_ANALYSIS_OPTIONS = [
   { key: 'VAM', label: 'VAM' },
   { key: 'VDM', label: 'VDM' },
   { key: 'VPM', label: 'VPM' },
+  // Capa aparte: hallazgos oficiales mrSAT de los últimos 30 días SIN fecha
+  // (mr_20/mrmrst01). No es el último muestreo.
+  { key: 'H30_VDM', label: 'VDM 30 días', grupo: 'VDM', capa30d: true },
+  { key: 'H30_VPM', label: 'VPM 30 días', grupo: 'VPM', capa30d: true },
 ];
+
+function getCentroHallazgos30d(centro) {
+  return Array.isArray(centro?.hallazgos30d?.grupos) ? centro.hallazgos30d.grupos : [];
+}
+
+function matchesSanitarioOption(centro, optionKey) {
+  if (optionKey === 'all') return true;
+  const option = SANITARIO_ANALYSIS_OPTIONS.find((o) => o.key === optionKey);
+  if (option?.capa30d) return getCentroHallazgos30d(centro).includes(option.grupo);
+  return getCentroLatestAnalyses(centro).some((tipo) => normalizeText(tipo) === normalizeText(optionKey));
+}
 
 const SANITARIO_STATUS_CONFIG = {
   rojo:     { label: 'Bloqueada',   badge: 'mx-badge-danger'  },
@@ -150,9 +165,7 @@ function matchesCentroFilters(centro, {
   const matchesArea = areaFilter === 'all'
     || getCentroAreas(centro).some((area) => matchesAreaFilter(area, areaFilter));
 
-  const ultimoAnalisis = getCentroLatestAnalyses(centro);
-  const matchesSanitario = sanitarioFilter === 'all'
-    || ultimoAnalisis.some((tipo) => normalizeText(tipo) === normalizeText(sanitarioFilter));
+  const matchesSanitario = matchesSanitarioOption(centro, sanitarioFilter);
 
   return matchesSearch && matchesHarvest && matchesEstado && matchesArea && matchesSanitario;
 }
@@ -622,12 +635,10 @@ export default function CentrosMap() {
   }, [allowedCentros]);
 
   const sanitarioCounts = useMemo(() => {
-    const counts = { VAM: 0, VDM: 0, VPM: 0 };
+    const counts = Object.fromEntries(SANITARIO_ANALYSIS_OPTIONS.filter((o) => o.key !== 'all').map((o) => [o.key, 0]));
     for (const centro of allowedCentros) {
-      const analisis = getCentroLatestAnalyses(centro);
-      const analisisNorm = new Set(analisis.map(normalizeText));
       Object.keys(counts).forEach((key) => {
-        if (analisisNorm.has(normalizeText(key))) counts[key] += 1;
+        if (matchesSanitarioOption(centro, key)) counts[key] += 1;
       });
     }
     return counts;
@@ -818,24 +829,30 @@ export default function CentrosMap() {
                 }}
                 title="Muestra solo concesiones cuya área sanitaria tiene presencia (VAM/VDM/VPM) en su último muestreo mrSAT"
               >
-                <span>Último muestreo: <strong>{SANITARIO_ANALYSIS_OPTIONS.find((o) => o.key === sanitarioFilter)?.label || 'Todos'}</strong></span>
+                <span>{SANITARIO_ANALYSIS_OPTIONS.find((o) => o.key === sanitarioFilter)?.capa30d ? 'Hallazgos' : 'Último muestreo'}: <strong>{SANITARIO_ANALYSIS_OPTIONS.find((o) => o.key === sanitarioFilter)?.label || 'Todos'}</strong></span>
                 <ChevronDown size={13} className={sanitarioDropdownOpen ? 'rotated' : ''} />
               </button>
               {sanitarioDropdownOpen && (
                 <div className="map-estado-dropdown-menu">
                   {SANITARIO_ANALYSIS_OPTIONS.map((option) => (
+                    <Fragment key={option.key}>
+                    {option.key === 'H30_VDM' && (
+                      <div className="map-sanitario-dropdown-note" title="Página oficial mrSAT (mr_20/mrmrst01): publica hallazgos de los últimos 30 días sin fecha de muestreo, por eso no se usa para el último muestreo.">
+                        Hallazgos oficiales 30 días · sin fecha
+                      </div>
+                    )}
                     <button
-                      key={option.key}
                       type="button"
                       className={`map-estado-dropdown-option${sanitarioFilter === option.key ? ' active' : ''}`}
                       onClick={() => { setSanitarioFilter(option.key); setSanitarioDropdownOpen(false); }}
                     >
-                      {option.key !== 'all' && <span className="map-sanitario-analysis-dot">{option.label}</span>}
-                      {option.key === 'all' ? 'Todos los análisis' : `Presencia de ${option.label}`}
+                      {option.key !== 'all' && <span className={`map-sanitario-analysis-dot${option.capa30d ? ' map-sanitario-analysis-dot--30d' : ''}`}>{option.grupo || option.label}</span>}
+                      {option.key === 'all' ? 'Todos los análisis' : option.capa30d ? `Hallazgo ${option.grupo} (30 días)` : `Presencia de ${option.label}`}
                       {option.key !== 'all' && (
                         <span className="map-estado-dropdown-count">{(sanitarioCounts[option.key] || 0).toLocaleString('es-CL')}</span>
                       )}
                     </button>
+                    </Fragment>
                   ))}
                 </div>
               )}
@@ -1080,6 +1097,16 @@ export default function CentrosMap() {
                     );
                   })()}
                 </div>
+                {(selectedCentro.hallazgos30d?.areas || []).map((area) => (
+                  <div className="map-panel-row" key={`h30-${area.areaPSMB}`}>
+                    <span className="map-panel-label" title="Hallazgos oficiales mrSAT de los últimos 30 días; la página no publica la fecha de cada muestreo.">
+                      Hallazgos 30 días (sin fecha) · {area.areaPSMB}
+                    </span>
+                    <span className="map-panel-value">
+                      {(area.hallazgos || []).map((h) => `${h.grupoToxina} ${h.tipoAnalisis}: ${h.glosa}`).join(' · ')}
+                    </span>
+                  </div>
+                ))}
                 {(selectedCentro.sanitario?.areas || []).map((area) => {
                   const grupos = Object.entries(area.ultimoMuestreo?.grupos || {});
                   if (!grupos.length) return null;
