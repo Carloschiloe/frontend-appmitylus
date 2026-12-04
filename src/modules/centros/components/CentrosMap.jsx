@@ -608,7 +608,9 @@ export default function CentrosMap() {
     return allowedCentros.filter((centro) => {
       const matchesSearch = !effectiveQuery ||
         centro.code?.toLowerCase().includes(query) ||
-        centro.proveedor?.toLowerCase().includes(query);
+        centro.proveedor?.toLowerCase().includes(query) ||
+        centro.codigoArea?.toLowerCase().includes(query) ||
+        getCentroAreas(centro).some((area) => normalizeAreaText(area).includes(normalizeAreaText(query)));
 
       const inHarvest = harvestKeys.codes.has(centro.codeNorm)
         || harvestKeys.providers.has(centro.proveedorNorm);
