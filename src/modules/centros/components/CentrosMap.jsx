@@ -29,6 +29,13 @@ const ESTADO_CONCESION_OPTIONS = [
   { key: 'eliminada', label: 'Eliminada', color: CLOSED_COLOR },
 ];
 
+const SANITARIO_ANALYSIS_OPTIONS = [
+  { key: 'all', label: 'Todos' },
+  { key: 'VAM', label: 'VAM' },
+  { key: 'VDM', label: 'VDM' },
+  { key: 'VPM', label: 'VPM' },
+];
+
 const SANITARIO_STATUS_CONFIG = {
   rojo:     { label: 'Bloqueada',   badge: 'mx-badge-danger'  },
   naranja:  { label: 'Alerta',      badge: 'mx-badge-warning' },
@@ -109,6 +116,12 @@ function isAllowedConcession(centro) {
 
 function normalizeText(value) {
   return String(value || '').trim().toLowerCase();
+}
+
+function formatSanitarioDate(value) {
+  if (!value) return 'Sin fecha';
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? 'Sin fecha' : date.toLocaleDateString('es-CL');
 }
 
 function startOfWeek(date = new Date()) {
@@ -284,7 +297,10 @@ export default function CentrosMap() {
   const [concessionFilter, setConcessionFilter] = useState('all');
   const [estadoFilter, setEstadoFilter] = useState('all');
   const [estadoDropdownOpen, setEstadoDropdownOpen] = useState(false);
+  const [sanitarioFilter, setSanitarioFilter] = useState('all');
+  const [sanitarioDropdownOpen, setSanitarioDropdownOpen] = useState(false);
   const estadoDropdownRef = useRef(null);
+  const sanitarioDropdownRef = useRef(null);
   useEffect(() => {
     const handleClickOutside = (e) => {
       if (estadoDropdownRef.current && !estadoDropdownRef.current.contains(e.target)) {
@@ -294,6 +310,15 @@ export default function CentrosMap() {
     if (estadoDropdownOpen) document.addEventListener('mousedown', handleClickOutside);
     return () => document.removeEventListener('mousedown', handleClickOutside);
   }, [estadoDropdownOpen]);
+  useEffect(() => {
+    const handleClickOutside = (e) => {
+      if (sanitarioDropdownRef.current && !sanitarioDropdownRef.current.contains(e.target)) {
+        setSanitarioDropdownOpen(false);
+      }
+    };
+    if (sanitarioDropdownOpen) document.addEventListener('mousedown', handleClickOutside);
+    return () => document.removeEventListener('mousedown', handleClickOutside);
+  }, [sanitarioDropdownOpen]);
   const deferredSearchTerm = useDeferredValue(searchTerm);
   const [labelLevel, setLabelLevel] = useState('media');
   const [showReferenceLayer, setShowReferenceLayer] = useState(true);
@@ -492,6 +517,18 @@ export default function CentrosMap() {
     return counts;
   }, [allowedCentros]);
 
+  const sanitarioCounts = useMemo(() => {
+    const counts = { VAM: 0, VDM: 0, VPM: 0 };
+    for (const centro of allowedCentros) {
+      const analisis = centro.sanitario?.ultimoMuestreo?.analisis || [];
+      const analisisNorm = new Set(analisis.map(normalizeText));
+      Object.keys(counts).forEach((key) => {
+        if (analisisNorm.has(normalizeText(key))) counts[key] += 1;
+      });
+    }
+    return counts;
+  }, [allowedCentros]);
+
   const mapCentros = useMemo(() => {
     const query = deferredSearchTerm.trim().toLowerCase();
     const effectiveQuery = query.length >= 2 ? query : '';
@@ -508,6 +545,10 @@ export default function CentrosMap() {
       const matchesEstado = estadoFilter === 'all' ||
         (estadoFilter === 'abierta' ? (!estadoVal || estadoVal === 'abierta') : estadoVal === estadoFilter);
 
+      const ultimoAnalisis = centro.sanitario?.ultimoMuestreo?.analisis || [];
+      const matchesSanitario = sanitarioFilter === 'all'
+        || ultimoAnalisis.some((tipo) => normalizeText(tipo) === normalizeText(sanitarioFilter));
+
       const inViewport = effectiveQuery || !viewportBounds || (
         centro.centerLat >= viewportBounds.south &&
         centro.centerLat <= viewportBounds.north &&
@@ -515,9 +556,9 @@ export default function CentrosMap() {
         centro.centerLng <= viewportBounds.east
       );
 
-      return matchesSearch && matchesHarvest && matchesEstado && inViewport;
+      return matchesSearch && matchesHarvest && matchesEstado && matchesSanitario && inViewport;
     });
-  }, [allowedCentros, deferredSearchTerm, concessionFilter, estadoFilter, harvestKeys, viewportBounds]);
+  }, [allowedCentros, deferredSearchTerm, concessionFilter, estadoFilter, sanitarioFilter, harvestKeys, viewportBounds]);
 
   const centerPosition = [-42.5, -73.5];
 
@@ -601,6 +642,41 @@ export default function CentrosMap() {
                       {option.label}
                       {option.key !== 'all' && (
                         <span className="map-estado-dropdown-count">{(estadoCounts[option.key] || 0).toLocaleString('es-CL')}</span>
+                      )}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+
+          {!loading && selectedTenantDb && (
+            <div className="map-estado-dropdown map-sanitario-dropdown" ref={sanitarioDropdownRef}>
+              <button
+                type="button"
+                className="map-estado-dropdown-btn"
+                onClick={() => {
+                  setSanitarioDropdownOpen((open) => !open);
+                  setEstadoDropdownOpen(false);
+                }}
+                title="Filtra por análisis presentes en el último muestreo de cada área"
+              >
+                <span>Último muestreo: <strong>{SANITARIO_ANALYSIS_OPTIONS.find((o) => o.key === sanitarioFilter)?.label || 'Todos'}</strong></span>
+                <ChevronDown size={13} className={sanitarioDropdownOpen ? 'rotated' : ''} />
+              </button>
+              {sanitarioDropdownOpen && (
+                <div className="map-estado-dropdown-menu">
+                  {SANITARIO_ANALYSIS_OPTIONS.map((option) => (
+                    <button
+                      key={option.key}
+                      type="button"
+                      className={`map-estado-dropdown-option${sanitarioFilter === option.key ? ' active' : ''}`}
+                      onClick={() => { setSanitarioFilter(option.key); setSanitarioDropdownOpen(false); }}
+                    >
+                      {option.key !== 'all' && <span className="map-sanitario-analysis-dot">{option.label}</span>}
+                      {option.key === 'all' ? 'Todos los análisis' : `Presencia de ${option.label}`}
+                      {option.key !== 'all' && (
+                        <span className="map-estado-dropdown-count">{(sanitarioCounts[option.key] || 0).toLocaleString('es-CL')}</span>
                       )}
                     </button>
                   ))}
@@ -841,6 +917,14 @@ export default function CentrosMap() {
                     );
                   })()}
                 </div>
+                {selectedCentro.sanitario?.ultimoMuestreo?.analisis?.length > 0 && (
+                  <div className="map-panel-row">
+                    <span className="map-panel-label">Último muestreo</span>
+                    <span className="map-panel-value">
+                      {formatSanitarioDate(selectedCentro.sanitario.ultimoMuestreo.fecha)} · {selectedCentro.sanitario.ultimoMuestreo.analisis.join(', ')}
+                    </span>
+                  </div>
+                )}
               </div>
               <div className="map-panel-divider" />
               <div className="map-panel-section">
