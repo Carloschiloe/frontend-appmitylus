@@ -119,6 +119,40 @@ function getCentroLatestAnalyses(centro) {
   return [...new Set(summaries.flatMap((summary) => summary.analisis || []).filter(Boolean))];
 }
 
+function matchesCentroFilters(centro, {
+  query = '',
+  concessionFilter = 'all',
+  estadoFilter = 'all',
+  areaFilter = 'all',
+  sanitarioFilter = 'all',
+  harvestKeys = { codes: new Set(), providers: new Set() },
+} = {}) {
+  const normalizedQuery = String(query || '').trim().toLowerCase();
+  const matchesSearch = !normalizedQuery || [
+    centro.code,
+    centro.proveedor,
+    centro.codigoArea,
+    ...getCentroAreas(centro),
+  ].filter(Boolean).join(' ').toLowerCase().includes(normalizedQuery);
+
+  const inHarvest = harvestKeys.codes.has(centro.codeNorm)
+    || harvestKeys.providers.has(centro.proveedorNorm);
+  const matchesHarvest = concessionFilter === 'all' || inHarvest;
+
+  const estadoVal = String(centro.estadoAreaSernapesca || '').toLowerCase();
+  const matchesEstado = estadoFilter === 'all'
+    || (estadoFilter === 'abierta' ? (!estadoVal || estadoVal === 'abierta') : estadoVal === estadoFilter);
+
+  const matchesArea = areaFilter === 'all'
+    || getCentroAreas(centro).some((area) => matchesAreaFilter(area, areaFilter));
+
+  const ultimoAnalisis = getCentroLatestAnalyses(centro);
+  const matchesSanitario = sanitarioFilter === 'all'
+    || ultimoAnalisis.some((tipo) => normalizeText(tipo) === normalizeText(sanitarioFilter));
+
+  return matchesSearch && matchesHarvest && matchesEstado && matchesArea && matchesSanitario;
+}
+
 function normalizeCentroCoords(coords) {
   return (Array.isArray(coords) ? coords : [])
     .map((point) => ({ lat: Number(point?.lat), lng: Number(point?.lng) }))
@@ -504,15 +538,15 @@ export default function CentrosMap() {
   const searchMatches = useMemo(() => {
     const query = deferredSearchTerm.trim().toLowerCase();
     if (query.length < 2) return [];
-    return allowedCentros.filter((centro) =>
-      [
-        centro.code,
-        centro.proveedor,
-        centro.codigoArea,
-        ...getCentroAreas(centro),
-      ].filter(Boolean).join(' ').toLowerCase().includes(query)
-    );
-  }, [allowedCentros, deferredSearchTerm]);
+    return allowedCentros.filter((centro) => matchesCentroFilters(centro, {
+      query,
+      concessionFilter,
+      estadoFilter,
+      areaFilter,
+      sanitarioFilter,
+      harvestKeys,
+    }));
+  }, [allowedCentros, deferredSearchTerm, concessionFilter, estadoFilter, areaFilter, sanitarioFilter, harvestKeys]);
 
   const searchSuggestions = useMemo(() => searchMatches.slice(0, 10), [searchMatches]);
 
@@ -617,26 +651,14 @@ export default function CentrosMap() {
     const query = deferredSearchTerm.trim().toLowerCase();
     const effectiveQuery = query.length >= 2 ? query : '';
     return allowedCentros.filter((centro) => {
-      const matchesSearch = !effectiveQuery ||
-        centro.code?.toLowerCase().includes(query) ||
-        centro.proveedor?.toLowerCase().includes(query) ||
-        centro.codigoArea?.toLowerCase().includes(query) ||
-        getCentroAreas(centro).some((area) => normalizeAreaText(area).includes(normalizeAreaText(query)));
-
-      const inHarvest = harvestKeys.codes.has(centro.codeNorm)
-        || harvestKeys.providers.has(centro.proveedorNorm);
-      const matchesHarvest = concessionFilter === 'all' || inHarvest;
-
-      const estadoVal = String(centro.estadoAreaSernapesca || '').toLowerCase();
-      const matchesEstado = estadoFilter === 'all' ||
-        (estadoFilter === 'abierta' ? (!estadoVal || estadoVal === 'abierta') : estadoVal === estadoFilter);
-
-      const matchesArea = areaFilter === 'all'
-        || getCentroAreas(centro).some((area) => matchesAreaFilter(area, areaFilter));
-
-      const ultimoAnalisis = getCentroLatestAnalyses(centro);
-      const matchesSanitario = sanitarioFilter === 'all'
-        || ultimoAnalisis.some((tipo) => normalizeText(tipo) === normalizeText(sanitarioFilter));
+      const matchesFilters = matchesCentroFilters(centro, {
+        query: effectiveQuery,
+        concessionFilter,
+        estadoFilter,
+        areaFilter,
+        sanitarioFilter,
+        harvestKeys,
+      });
 
       const inViewport = effectiveQuery || !viewportBounds || (
         centro.centerLat >= viewportBounds.south &&
@@ -645,7 +667,7 @@ export default function CentrosMap() {
         centro.centerLng <= viewportBounds.east
       );
 
-      return matchesSearch && matchesHarvest && matchesEstado && matchesArea && matchesSanitario && inViewport;
+      return matchesFilters && inViewport;
     });
   }, [allowedCentros, deferredSearchTerm, concessionFilter, estadoFilter, areaFilter, sanitarioFilter, harvestKeys, viewportBounds]);
 
