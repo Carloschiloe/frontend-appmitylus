@@ -111,6 +111,10 @@ function getCentroAreas(centro) {
   ].map((area) => String(area || '').trim()).filter(Boolean))];
 }
 
+// Grupos (VAM/VDM/VPM) con presencia en el ÚLTIMO resultado de cada área
+// vinculada al centro. El backend aplica la regla (utils/sanitarioPresencia):
+// fecha más reciente por grupo; NO DETECTADO / MENOR AL LÍMITE no cuentan.
+// Buscador, filtro, contadores y marcadores usan solo esta función.
 function getCentroLatestAnalyses(centro) {
   const areaSummaries = Array.isArray(centro?.sanitario?.areas) ? centro.sanitario.areas : [];
   const summaries = areaSummaries.length
@@ -812,7 +816,7 @@ export default function CentrosMap() {
                   setEstadoDropdownOpen(false);
                   setAreaDropdownOpen(false);
                 }}
-                title="Filtra por análisis presentes en el último muestreo de cada área"
+                title="Muestra solo concesiones cuya área sanitaria tiene presencia (VAM/VDM/VPM) en su último muestreo mrSAT"
               >
                 <span>Último muestreo: <strong>{SANITARIO_ANALYSIS_OPTIONS.find((o) => o.key === sanitarioFilter)?.label || 'Todos'}</strong></span>
                 <ChevronDown size={13} className={sanitarioDropdownOpen ? 'rotated' : ''} />
@@ -1076,14 +1080,20 @@ export default function CentrosMap() {
                     );
                   })()}
                 </div>
-                {selectedCentro.sanitario?.ultimoMuestreo?.analisis?.length > 0 && (
-                  <div className="map-panel-row">
-                    <span className="map-panel-label">Último muestreo</span>
-                    <span className="map-panel-value">
-                      {formatSanitarioDate(selectedCentro.sanitario.ultimoMuestreo.fecha)} · {selectedCentro.sanitario.ultimoMuestreo.analisis.join(', ')}
-                    </span>
-                  </div>
-                )}
+                {(selectedCentro.sanitario?.areas || []).map((area) => {
+                  const grupos = Object.entries(area.ultimoMuestreo?.grupos || {});
+                  if (!grupos.length) return null;
+                  return (
+                    <div className="map-panel-row" key={`ultimo-${area.areaPSMB}`}>
+                      <span className="map-panel-label">Último muestreo · {area.areaPSMB}</span>
+                      <span className="map-panel-value">
+                        {grupos.map(([grupo, info]) => (
+                          `${grupo} ${formatSanitarioDate(info.fecha)}: ${info.presencia ? (info.glosa || 'Detectado') : 'Sin presencia'}`
+                        )).join(' · ')}
+                      </span>
+                    </div>
+                  );
+                })}
               </div>
               <div className="map-panel-divider" />
               <div className="map-panel-section">

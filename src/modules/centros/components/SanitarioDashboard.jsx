@@ -650,6 +650,14 @@ export default function SanitarioDashboard() {
                           {area.ultimoAnalisisMrsat}
                         </div>
                       )}
+                      {area.presenciaVigente?.analisis?.length > 0 && (
+                        <div
+                          style={{ fontSize: '0.72rem', color: 'var(--color-danger, #b91c1c)', fontWeight: 600, marginTop: '2px' }}
+                          title="Presencia en el último resultado mrSAT del área (misma regla que el mapa)"
+                        >
+                          Presencia: {area.presenciaVigente.analisis.join(', ')}
+                        </div>
+                      )}
                     </td>
                     <td>
                       <SernapescaBadge value={area.estadoSernapesca || null} />
